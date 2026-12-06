@@ -1,0 +1,20 @@
+# Add one Docker Compose file path per line to rebuild 
+# and recreate it
+
+# remove .example from this file to use this feature
+# make sure this configuration file lives in 
+# the same path as the script. (leaving the comments is ok)
+
+# so if update-arch.sh lives in 
+# /usr/share/update-arch.sh
+# then this .conf should be saved in
+# /usr/share/docker-rebuild.conf 
+
+# during each update. Relative paths are resolved from 
+# this script's directory.
+
+# IMPORTANT:
+#  make sure there are no gaps or spaces before the path
+# ex: 
+#  ~/path/to/docker/compose.yaml
+#  ~/second/path/to/docker/compose.yaml
