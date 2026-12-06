@@ -1,0 +1,22 @@
+# Save this file as updater.conf next to update-arch.sh.
+
+# booleans
+
+LOGGING=true # enable or disable log file
+INHIBITOR=true # enable or disable screen locking/sleep inhibitor
+CLEAR_PACKAGE_CACHE=true # enable or disable clearing yay and pacman cache
+SKIP_BROKEN_PACKAGES=true # choose weather or not to continue when a package breaks a dependency
+REMOVE_ORPHANS=true # enable or disable cleaning up of orphans
+INTERACTIVE=false # choose weather or not each step requires confirmation 
+
+# docker files
+
+# Add one Docker Compose file path per line. Relative paths are resolved
+# from the directory containing update-arch.sh.
+
+# Ex:
+#  COMPOSE_FILE=~/path/to/docker/compose.yaml
+#  COMPOSE_FILE=~/path/to/second/docker/compose.yaml
+# OR Relative Path:
+#  COMPOSE_FILE=./compose.yaml
+#  COMPOSE_FILE=./OTHER-compose.yaml

@@ -4,17 +4,24 @@ set -uo pipefail
 # default variables
 REBOOT_AFTER=true
 DRY_RUN=false
+LOGGING=true
+INHIBITOR=true
+CLEAR_PACKAGE_CACHE=true
+SKIP_BROKEN_PACKAGES=true
+REMOVE_ORPHANS=true
+INTERACTIVE=false
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 LOG_FILE="$SCRIPT_DIR/update-arch.log"
 WARNING_LOCK_FILE="$SCRIPT_DIR/.acknowledged-lock"
-DOCKER_REBUILD_CONFIG="$SCRIPT_DIR/docker-rebuild.conf"
+CONFIG_FILE="$SCRIPT_DIR/updater.conf"
 FAILED_STEPS=0
 OFFICIAL_UPDATES=0
 AUR_UPDATES=0
 FLATPAK_UPDATES=0
 IGNORED_PACKAGES=()
 AUR_IGNORED_PACKAGES=()
+COMPOSE_FILES=()
 
 # set up cleanup for systemd-inhibit
 INHIBITOR_PID=""
@@ -27,6 +34,28 @@ cleanup_inhibitor() {
   else
     printf 'Inhibitor not running or already terminated.\n'
   fi
+}
+# Ask before a task only when interactive mode is enabled.
+confirm_task() {
+  local label="$1" answer
+
+  [[ "$INTERACTIVE" == true ]] || return 0
+  while true; do
+    printf 'Run "%s"? [Y/n] ' "$label"
+    if ! IFS= read -r answer; then
+      echo
+      echo "No response; skipping $label."
+      return 1
+    fi
+    case "$answer" in
+      ""|[Yy]|[Yy][Ee][Ss]) return 0 ;;
+      [Nn]|[Nn][Oo])
+        echo "Skipping $label."
+        return 1
+        ;;
+      *) echo "Please answer y or n." ;;
+    esac
+  done
 }
 # handle interrupts
 trap 'echo; echo "Interrupted. Exiting cleanly..."; exit 1' INT TERM HUP
@@ -74,18 +103,72 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+
+# Read only recognized settings rather than sourcing an executable shell file.
+if [[ -f "$CONFIG_FILE" ]]; then
+  while IFS= read -r entry || [[ -n "$entry" ]]; do
+    entry="${entry#"${entry%%[![:space:]]*}"}"
+    entry="${entry%"${entry##*[![:space:]]}"}"
+    [[ -z "$entry" || "$entry" == \#* ]] && continue
+    if [[ "$entry" != *=* ]]; then
+      echo "Invalid config entry in $CONFIG_FILE: $entry" >&2
+      exit 1
+    fi
+
+    key="${entry%%=*}"
+    value="${entry#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+
+    case "$key" in
+      COMPOSE_FILE)
+        [[ -n "$value" ]] && COMPOSE_FILES+=("$value")
+        ;;
+      LOGGING|INHIBITOR|CLEAR_PACKAGE_CACHE|SKIP_BROKEN_PACKAGES|REMOVE_ORPHANS|INTERACTIVE)
+        if [[ "$value" != "true" && "$value" != "false" ]]; then
+          echo "Invalid value for $key in $CONFIG_FILE: expected true or false." >&2
+          exit 1
+        fi
+        case "$key" in
+          LOGGING) LOGGING="$value" ;;
+          INHIBITOR) INHIBITOR="$value" ;;
+          CLEAR_PACKAGE_CACHE) CLEAR_PACKAGE_CACHE="$value" ;;
+          SKIP_BROKEN_PACKAGES) SKIP_BROKEN_PACKAGES="$value" ;;
+          REMOVE_ORPHANS) REMOVE_ORPHANS="$value" ;;
+          INTERACTIVE) INTERACTIVE="$value" ;;
+        esac
+        ;;
+      *)
+        echo "Unknown setting in $CONFIG_FILE: $key" >&2
+        exit 1
+        ;;
+    esac
+  done < "$CONFIG_FILE"
+fi
+
 # make log file
-mkdir -p "$(dirname "$LOG_FILE")"
-printf 'Update log started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$LOG_FILE"
-exec > >(tee -a "$LOG_FILE") 2>&1 ## send everything to the log file
-echo "Log file: $LOG_FILE"
+if [[ "$LOGGING" == true ]]; then
+  mkdir -p "$(dirname "$LOG_FILE")"
+  printf 'Update log started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$LOG_FILE"
+  exec > >(tee -a "$LOG_FILE") 2>&1
+  echo "Log file: $LOG_FILE"
+else
+  echo "Logging is disabled."
+fi
+echo "Configuration file: $CONFIG_FILE"
 
 # try to prevent system sleep and screen locking
-if command -v systemd-inhibit >/dev/null 2>&1; then
-  systemd-inhibit --what=idle:sleep:handle-lid-switch \
-    --why="Updates are in progress" --mode=block sleep infinity &
-  INHIBITOR_PID=$!
-  echo "systemd-inhibit started (PID $INHIBITOR_PID) to prevent sleep and screen locking." 
+if [[ "$INHIBITOR" == false ]]; then
+  echo "System inhibitor is disabled in the configuration."
+elif command -v systemd-inhibit >/dev/null 2>&1; then
+  if confirm_task "Starting system inhibitor"; then
+    systemd-inhibit --what=idle:sleep:handle-lid-switch \
+      --why="Updates are in progress" --mode=block sleep infinity &
+    INHIBITOR_PID=$!
+    echo "systemd-inhibit started (PID $INHIBITOR_PID) to prevent sleep and screen locking."
+  fi
 else
   echo "systemd-inhibit is unavailable; screen locking and sleep may occur." >&2
 fi
@@ -123,6 +206,10 @@ run_and_check() {
   echo
   echo "==> $label"
 
+  if ! confirm_task "$label"; then
+    return 0
+  fi
+
   if [[ "$DRY_RUN" == true ]]; then
     local command
     printf -v command ' %s' "$@"
@@ -143,20 +230,15 @@ run_and_check() {
 
 # Rebuild and recreate Docker Compose projects listed in the adjacent config.
 rebuild_docker_containers() {
-  local entry compose_file configured=0
+  local entry compose_file
 
-  if [[ ! -f "$DOCKER_REBUILD_CONFIG" ]]; then
+  if ((${#COMPOSE_FILES[@]} == 0)); then
     echo
-    echo "==> Docker rebuild config not found; skipping Docker rebuild."
+    echo "==> No Docker Compose projects configured; skipping Docker rebuild."
     return 0
   fi
 
-  while IFS= read -r entry || [[ -n "$entry" ]]; do
-    entry="${entry#"${entry%%[![:space:]]*}"}"
-    entry="${entry%"${entry##*[![:space:]]}"}"
-    [[ -z "$entry" || "$entry" == \#* ]] && continue
-    configured=1
-
+  for entry in "${COMPOSE_FILES[@]}"; do
     if [[ "$entry" == /* ]]; then
       compose_file="$entry"
     else
@@ -172,12 +254,7 @@ rebuild_docker_containers() {
 
     run_and_check "Rebuilding Docker Compose project from $entry" \
       docker compose -f "$compose_file" up -d --build --pull always --force-recreate
-  done < "$DOCKER_REBUILD_CONFIG"
-
-  if (( configured == 0 )); then
-    echo
-    echo "==> No Docker Compose projects configured; skipping Docker rebuild."
-  fi
+  done
 }
 
 # counter logic
@@ -195,6 +272,10 @@ update_pacman_packages() {
   echo
   echo "==> Updating system packages"
 
+  if ! confirm_task "Updating system packages"; then
+    return 0
+  fi
+
   if [[ "$DRY_RUN" == true ]]; then
     echo "[DRY RUN] sudo pacman -Syu --noconfirm"
     return 0
@@ -209,7 +290,7 @@ update_pacman_packages() {
   sudo pacman -Syu --noconfirm 2>&1 | tee "$output_file"
   status=${PIPESTATUS[0]}
 
-  if [[ "$status" -ne 0 ]]; then
+  if [[ "$status" -ne 0 && "$SKIP_BROKEN_PACKAGES" == true ]]; then
     mapfile -t IGNORED_PACKAGES < <(
       awk '
         / breaks dependency / {
@@ -252,6 +333,10 @@ update_aur_packages() {
   echo
   echo "==> Updating AUR packages"
 
+  if ! confirm_task "Updating AUR packages"; then
+    return 0
+  fi
+
   if [[ "$DRY_RUN" == true ]]; then
     echo "[DRY RUN] $AUR_HELPER -Syu --noconfirm"
     return 0
@@ -266,7 +351,7 @@ update_aur_packages() {
   "$AUR_HELPER" -Syu --noconfirm 2>&1 | tee "$output_file"
   status=${PIPESTATUS[0]}
 
-  if [[ "$status" -ne 0 ]]; then
+  if [[ "$status" -ne 0 && "$SKIP_BROKEN_PACKAGES" == true ]]; then
     mapfile -t AUR_IGNORED_PACKAGES < <(
       awk '
         / breaks dependency / {
@@ -313,13 +398,19 @@ check_for_reboot() {
   if [[ "$REBOOT_AFTER" == true ]]; then
     if (( FAILED_STEPS > 0 )); then
       echo
-      echo "Update completed with $FAILED_STEPS failed step(s). Review $LOG_FILE."
+      if [[ "$LOGGING" == true ]]; then
+        echo "Update completed with $FAILED_STEPS failed step(s). Review $LOG_FILE."
+      else
+        echo "Update completed with $FAILED_STEPS failed step(s). Logging is disabled."
+      fi
     else
       echo
       echo "System update complete."
     fi
 
-    echo "Log file: $LOG_FILE"
+    if [[ "$LOGGING" == true ]]; then
+      echo "Log file: $LOG_FILE"
+    fi
     echo "Would you like to reboot now? [Y/n] (default: yes, timeout in 10s)"
     read -r -s -n 1 -t 10 answer || answer="y"
     case "$answer" in
@@ -344,16 +435,25 @@ check_for_reboot() {
       echo "System update complete. Reboot skipped because --no-reboot was used."
     fi
     if (( FAILED_STEPS > 0 )); then
-      echo "There were $FAILED_STEPS failed step(s). Review $LOG_FILE."
+      if [[ "$LOGGING" == true ]]; then
+        echo "There were $FAILED_STEPS failed step(s). Review $LOG_FILE."
+      else
+        echo "There were $FAILED_STEPS failed step(s). Logging is disabled."
+      fi
     fi
   fi
 }
 ## ----- main script execution ------ ##
 run_and_check "Refreshing Arch keyring" sudo pacman -Sy --noconfirm archlinux-keyring
 
-run_and_check "Cleaning package cache" sudo pacman -Scc --noconfirm
-# remove packages that pacman misses (hotfix)
-run_and_check "Tidying package cache" sudo rm -rf /var/cache/pacman/pkg/download* 2>/dev/null || true
+if [[ "$CLEAR_PACKAGE_CACHE" == true ]]; then
+  run_and_check "Cleaning package cache" sudo pacman -Scc --noconfirm
+  # remove packages that pacman misses (hotfix)
+  run_and_check "Tidying package cache" sudo rm -rf /var/cache/pacman/pkg/download* 2>/dev/null || true
+else
+  echo
+  echo "==> Package cache cleaning is disabled in the configuration."
+fi
 
 OFFICIAL_UPDATES=$(count_updates pacman) # update counter
 update_pacman_packages
@@ -376,20 +476,27 @@ fi
 
 if [[ -n "$AUR_HELPER" ]]; then
   AUR_UPDATES=$(count_updates "$AUR_HELPER") # update counter
-  run_and_check "Cleaning $AUR_HELPER cache" "$AUR_HELPER" -Scc --noconfirm
+  if [[ "$CLEAR_PACKAGE_CACHE" == true ]]; then
+    run_and_check "Cleaning $AUR_HELPER cache" "$AUR_HELPER" -Scc --noconfirm
+  fi
   update_aur_packages
 fi
 # map unused orphans (pacman)
-mapfile -t pacman_orphans < <(pacman -Qdtq 2>/dev/null || true)
-if ((${#pacman_orphans[@]})); then
-  # clean orphans
-  run_and_check "Removing orphaned pacman packages" sudo pacman -Rns --noconfirm "${pacman_orphans[@]}"
+if [[ "$REMOVE_ORPHANS" == true ]]; then
+  mapfile -t pacman_orphans < <(pacman -Qdtq 2>/dev/null || true)
+  if ((${#pacman_orphans[@]})); then
+    # clean orphans
+    run_and_check "Removing orphaned pacman packages" sudo pacman -Rns --noconfirm "${pacman_orphans[@]}"
+  else
+    echo
+    echo "==> No orphaned pacman packages found."
+  fi
 else
   echo
-  echo "==> No orphaned pacman packages found."
+  echo "==> Orphan removal is disabled in the configuration."
 fi
 # map unused orphans (AUR)
-if [[ -n "$AUR_HELPER" ]]; then
+if [[ "$REMOVE_ORPHANS" == true && -n "$AUR_HELPER" ]]; then
   mapfile -t aur_orphans < <("$AUR_HELPER" -Qdtq 2>/dev/null || true)
   if ((${#aur_orphans[@]})); then
    # clean orphans
@@ -420,7 +527,11 @@ fi
 
 if (( FAILED_STEPS > 0 )); then
   echo
-  echo "Script finished with $FAILED_STEPS failed step(s). See $LOG_FILE for details."
+  if [[ "$LOGGING" == true ]]; then
+    echo "Script finished with $FAILED_STEPS failed step(s). See $LOG_FILE for details."
+  else
+    echo "Script finished with $FAILED_STEPS failed step(s)."
+  fi
 fi
 # print summary of updates
 echo

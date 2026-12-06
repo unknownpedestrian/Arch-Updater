@@ -21,8 +21,8 @@ The script will:
 ## Files
 
 - `update-arch.sh` — the main update script
-- `docker-rebuild.conf` — optional list of Docker Compose files to rebuild
-- `update-arch.log` — created at runtime and stores the update output
+- `updater.conf` — updater settings and optional Docker Compose file list
+- `update-arch.log` — stores update output when logging is enabled
 
 ## Usage
 
@@ -59,18 +59,47 @@ Available options:
 - `--no-reboot` skips the reboot prompt after the update completes
 - `--help` shows the usage message
 
-### Docker Compose rebuilds
+### Configuration
 
-The script automatically rebuilds and recreates the Compose projects listed in
-`docker-rebuild.conf` next to the script. Add one Compose file path per line;
-relative paths are resolved from the script's directory, and lines beginning
-with `#` or left blank are ignored. An absent or empty config skips Docker
-rebuilds. For example:
+The script looks for `updater.conf` next to `update-arch.sh` and prints its
+location near the startup warning. The repository includes an example at
+`updater.conf.example`; copy it to `updater.conf` to customize settings. When
+the file is absent, the defaults below are used.
 
 ```conf
-# Paths can be relative to this script or absolute.
-docker/my-app/compose.yaml
-/srv/containers/homepage/docker-compose.yml
+LOGGING=true
+INHIBITOR=true
+CLEAR_PACKAGE_CACHE=true
+SKIP_BROKEN_PACKAGES=true
+REMOVE_ORPHANS=true
+INTERACTIVE=false
+COMPOSE_FILE=~/my/compose.yaml
+```
+
+- `LOGGING` writes output to `update-arch.log`.
+- `INHIBITOR` prevents sleep and screen locking while the script runs, when
+  `systemd-inhibit` is available.
+- `CLEAR_PACKAGE_CACHE` clears pacman and AUR-helper caches.
+- `SKIP_BROKEN_PACKAGES` retries failed pacman/AUR updates while
+  ignoring packages reported to break dependencies.
+- `REMOVE_ORPHANS` removes orphaned pacman and AUR-helper packages.
+- `INTERACTIVE` prompts before each action; answer yes (the default) to run it
+  or no to skip it. Disabled by default to preserve automatic updates.
+- Each `COMPOSE_FILE` adds a Docker Compose project to rebuild.
+
+All boolean settings except `INTERACTIVE` default to `true`, preserving the
+existing update behavior. Boolean values must be `true` or `false`.
+
+### Docker Compose rebuilds
+
+The script automatically rebuilds and recreates each Compose project listed
+with a `COMPOSE_FILE` entry in `updater.conf`. Relative paths are resolved from
+the script's directory. Lines beginning with `#` or left blank are ignored.
+For example:
+
+```conf
+COMPOSE_FILE=docker/my-app/compose.yaml
+COMPOSE_FILE=/srv/containers/homepage/docker-compose.yml
 ```
 
 For each configured project, the script runs `docker compose up -d --build
@@ -88,7 +117,7 @@ This script is intended for Arch Linux systems and assumes:
 
 ## Notes
 
-- The script creates a log file in the same directory as the script named `update-arch.log`.
+- When `LOGGING=true`, the script creates `update-arch.log` next to itself.
 - It prompts for a reboot by default when the update completes without failures.
 - a .lock file may be created named `.acknowledged-lock` after first run. this is needed to make sure the advisory is not shown multiple times.
 
