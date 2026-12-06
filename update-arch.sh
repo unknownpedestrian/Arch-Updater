@@ -8,6 +8,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 LOG_FILE="$SCRIPT_DIR/update-arch.log"
 WARNING_LOCK_FILE="$SCRIPT_DIR/.acknowledged-lock"
+DOCKER_REBUILD_CONFIG="$SCRIPT_DIR/docker-rebuild.conf"
 FAILED_STEPS=0
 OFFICIAL_UPDATES=0
 AUR_UPDATES=0
@@ -138,6 +139,45 @@ run_and_check() {
   fi
 
   return 0
+}
+
+# Rebuild and recreate Docker Compose projects listed in the adjacent config.
+rebuild_docker_containers() {
+  local entry compose_file configured=0
+
+  if [[ ! -f "$DOCKER_REBUILD_CONFIG" ]]; then
+    echo
+    echo "==> Docker rebuild config not found; skipping Docker rebuild."
+    return 0
+  fi
+
+  while IFS= read -r entry || [[ -n "$entry" ]]; do
+    entry="${entry#"${entry%%[![:space:]]*}"}"
+    entry="${entry%"${entry##*[![:space:]]}"}"
+    [[ -z "$entry" || "$entry" == \#* ]] && continue
+    configured=1
+
+    if [[ "$entry" == /* ]]; then
+      compose_file="$entry"
+    else
+      compose_file="$SCRIPT_DIR/$entry"
+    fi
+
+    if [[ ! -f "$compose_file" ]]; then
+      echo
+      echo "==> Docker Compose file not found: $compose_file"
+      ((FAILED_STEPS += 1))
+      continue
+    fi
+
+    run_and_check "Rebuilding Docker Compose project from $entry" \
+      docker compose -f "$compose_file" up -d --build --pull always --force-recreate
+  done < "$DOCKER_REBUILD_CONFIG"
+
+  if (( configured == 0 )); then
+    echo
+    echo "==> No Docker Compose projects configured; skipping Docker rebuild."
+  fi
 }
 
 # counter logic
@@ -367,6 +407,8 @@ else
   echo
   echo "==> flatpak is not installed; skipping Flatpak update."
 fi
+# rebuild configured Docker Compose projects
+rebuild_docker_containers
 # reflector
 if systemctl list-unit-files reflector.service >/dev/null 2>&1; then
   run_and_check "Starting reflector service" sudo systemctl start reflector.service

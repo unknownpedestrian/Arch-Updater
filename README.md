@@ -13,6 +13,7 @@ The script will:
 - update AUR packages if `yay` or `paru` is installed
 - remove orphaned packages from both pacman and the AUR helper
 - update Flatpak packages when `flatpak` is installed
+- rebuild and recreate configured Docker Compose projects
 - start the `reflector.service` if it exists (currently only SYSTEMD)
 - optionally reboot after a successful update
 - write actions and output to a log file
@@ -20,6 +21,7 @@ The script will:
 ## Files
 
 - `update-arch.sh` — the main update script
+- `docker-rebuild.conf` — optional list of Docker Compose files to rebuild
 - `update-arch.log` — created at runtime and stores the update output
 
 ## Usage
@@ -56,6 +58,24 @@ Available options:
 - `--dry-run` prints the commands that would run without changing the system
 - `--no-reboot` skips the reboot prompt after the update completes
 - `--help` shows the usage message
+
+### Docker Compose rebuilds
+
+The script automatically rebuilds and recreates the Compose projects listed in
+`docker-rebuild.conf` next to the script. Add one Compose file path per line;
+relative paths are resolved from the script's directory, and lines beginning
+with `#` or left blank are ignored. An absent or empty config skips Docker
+rebuilds. For example:
+
+```conf
+# Paths can be relative to this script or absolute.
+docker/my-app/compose.yaml
+/srv/containers/homepage/docker-compose.yml
+```
+
+For each configured project, the script runs `docker compose up -d --build
+--pull always --force-recreate`. `--dry-run` prints these commands without
+executing them.
 
 ## Requirements
 
