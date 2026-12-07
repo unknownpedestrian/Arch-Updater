@@ -73,6 +73,7 @@ CLEAR_PACKAGE_CACHE=true
 SKIP_BROKEN_PACKAGES=true
 REMOVE_ORPHANS=true
 INTERACTIVE=false
+BIG_SCARY_WARNING=true
 COMPOSE_FILE=~/my/compose.yaml
 ```
 
@@ -85,6 +86,9 @@ COMPOSE_FILE=~/my/compose.yaml
 - `REMOVE_ORPHANS` removes orphaned pacman and AUR-helper packages.
 - `INTERACTIVE` prompts before each action; answer yes (the default) to run it
   or no to skip it. Disabled by default to preserve automatic updates.
+- `BIG_SCARY_WARNING` controls the elevated-privileges warning. It defaults to
+  `true` and is automatically changed to `false` in `updater.conf` after the
+  warning is shown. Set it back to `true` to display the warning again.
 - Each `COMPOSE_FILE` adds a Docker Compose project to rebuild.
 
 All boolean settings except `INTERACTIVE` default to `true`, preserving the
@@ -119,7 +123,8 @@ This script is intended for Arch Linux systems and assumes:
 
 - When `LOGGING=true`, the script creates `update-arch.log` next to itself.
 - It prompts for a reboot by default when the update completes without failures.
-- a .lock file may be created named `.acknowledged-lock` after first run. this is needed to make sure the advisory is not shown multiple times.
+- After the warning is shown, `BIG_SCARY_WARNING` is set to `false` in
+  `updater.conf` so no acknowledgement lockfile is needed.
 
 ## Safety note
 

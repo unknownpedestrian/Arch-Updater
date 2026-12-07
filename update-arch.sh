@@ -10,10 +10,10 @@ CLEAR_PACKAGE_CACHE=true
 SKIP_BROKEN_PACKAGES=true
 REMOVE_ORPHANS=true
 INTERACTIVE=false
+BIG_SCARY_WARNING=true
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 LOG_FILE="$SCRIPT_DIR/update-arch.log"
-WARNING_LOCK_FILE="$SCRIPT_DIR/.acknowledged-lock"
 CONFIG_FILE="$SCRIPT_DIR/updater.conf"
 FAILED_STEPS=0
 OFFICIAL_UPDATES=0
@@ -121,12 +121,14 @@ if [[ -f "$CONFIG_FILE" ]]; then
     key="${key%"${key##*[![:space:]]}"}"
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
 
     case "$key" in
       COMPOSE_FILE)
         [[ -n "$value" ]] && COMPOSE_FILES+=("$value")
         ;;
-      LOGGING|INHIBITOR|CLEAR_PACKAGE_CACHE|SKIP_BROKEN_PACKAGES|REMOVE_ORPHANS|INTERACTIVE)
+      LOGGING|INHIBITOR|CLEAR_PACKAGE_CACHE|SKIP_BROKEN_PACKAGES|REMOVE_ORPHANS|INTERACTIVE|BIG_SCARY_WARNING)
         if [[ "$value" != "true" && "$value" != "false" ]]; then
           echo "Invalid value for $key in $CONFIG_FILE: expected true or false." >&2
           exit 1
@@ -138,6 +140,7 @@ if [[ -f "$CONFIG_FILE" ]]; then
           SKIP_BROKEN_PACKAGES) SKIP_BROKEN_PACKAGES="$value" ;;
           REMOVE_ORPHANS) REMOVE_ORPHANS="$value" ;;
           INTERACTIVE) INTERACTIVE="$value" ;;
+          BIG_SCARY_WARNING) BIG_SCARY_WARNING="$value" ;;
         esac
         ;;
       *)
@@ -147,6 +150,50 @@ if [[ -f "$CONFIG_FILE" ]]; then
     esac
   done < "$CONFIG_FILE"
 fi
+
+acknowledge_warning() {
+  local temp_file
+
+  temp_file=$(mktemp "${CONFIG_FILE}.XXXXXX") || {
+    echo "Could not create a temporary file to update $CONFIG_FILE." >&2
+    return 1
+  }
+
+  if [[ -f "$CONFIG_FILE" ]]; then
+    if ! awk '
+      /^[[:space:]]*BIG_SCARY_WARNING[[:space:]]*=/ {
+        print "BIG_SCARY_WARNING=false"
+        found = 1
+        next
+      }
+      { print }
+      END {
+        if (!found) print "BIG_SCARY_WARNING=false"
+      }
+    ' "$CONFIG_FILE" > "$temp_file"; then
+      rm -f -- "$temp_file"
+      echo "Could not update $CONFIG_FILE after displaying the warning." >&2
+      return 1
+    fi
+    if ! chmod --reference="$CONFIG_FILE" "$temp_file"; then
+      rm -f -- "$temp_file"
+      echo "Could not preserve permissions while updating $CONFIG_FILE." >&2
+      return 1
+    fi
+  elif ! printf 'BIG_SCARY_WARNING=false\n' > "$temp_file"; then
+    rm -f -- "$temp_file"
+    echo "Could not write $CONFIG_FILE after displaying the warning." >&2
+    return 1
+  fi
+
+  if ! mv -f -- "$temp_file" "$CONFIG_FILE"; then
+    rm -f -- "$temp_file"
+    echo "Could not save the warning acknowledgement in $CONFIG_FILE." >&2
+    return 1
+  fi
+
+  return 0
+}
 
 # make log file
 if [[ "$LOGGING" == true ]]; then
@@ -173,7 +220,7 @@ else
   echo "systemd-inhibit is unavailable; screen locking and sleep may occur." >&2
 fi
 ## BIG SCARY WARNING
-if [[ "$DRY_RUN" == false && ! -e "$WARNING_LOCK_FILE" ]]; then
+if [[ "$DRY_RUN" == false && "$BIG_SCARY_WARNING" == true ]]; then
   echo
   echo "By running this script, you are granting it permission to execute" 
   echo "commands with elevated privileges (sudo) as needed for system updates"
@@ -189,7 +236,9 @@ if [[ "$DRY_RUN" == false && ! -e "$WARNING_LOCK_FILE" ]]; then
   echo "This warning will only be shown once."
   echo
   sleep 20
-  touch "$WARNING_LOCK_FILE" # only show this once per user
+  if ! acknowledge_warning; then
+    exit 1
+  fi
 fi
 
 if [[ "$DRY_RUN" == false ]]; then
