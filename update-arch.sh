@@ -26,7 +26,9 @@ COMPOSE_FILES=()
 # set up cleanup for systemd-inhibit
 INHIBITOR_PID=""
 cleanup_inhibitor() {
-  if [[ -n "$INHIBITOR_PID" ]] && kill -0 "$INHIBITOR_PID" 2>/dev/null; then
+  if [[ "$DRY_RUN" == true ]]; then
+    printf 'Dry run: system inhibitor was not started.\n'
+  elif [[ -n "$INHIBITOR_PID" ]] && kill -0 "$INHIBITOR_PID" 2>/dev/null; then
     printf 'Terminating system inhibitor (PID %s)...\n' "$INHIBITOR_PID"
     kill "$INHIBITOR_PID" 2>/dev/null || true
     wait "$INHIBITOR_PID" 2>/dev/null || true
@@ -211,10 +213,14 @@ if [[ "$INHIBITOR" == false ]]; then
   echo "System inhibitor is disabled in the configuration."
 elif command -v systemd-inhibit >/dev/null 2>&1; then
   if confirm_task "Starting system inhibitor"; then
-    systemd-inhibit --what=idle:sleep:handle-lid-switch \
-      --why="Updates are in progress" --mode=block sleep infinity &
-    INHIBITOR_PID=$!
-    echo "systemd-inhibit started (PID $INHIBITOR_PID) to prevent sleep and screen locking."
+    if [[ "$DRY_RUN" == true ]]; then
+      echo "[DRY RUN] systemd-inhibit --what=idle:sleep:handle-lid-switch --why=\"Updates are in progress\" --mode=block sleep infinity"
+    else
+      systemd-inhibit --what=idle:sleep:handle-lid-switch \
+        --why="Updates are in progress" --mode=block sleep infinity &
+      INHIBITOR_PID=$!
+      echo "systemd-inhibit started (PID $INHIBITOR_PID) to prevent sleep and screen locking."
+    fi
   fi
 else
   echo "systemd-inhibit is unavailable; screen locking and sleep may occur." >&2
@@ -493,20 +499,6 @@ check_for_reboot() {
   fi
 }
 ## ----- main script execution ------ ##
-run_and_check "Refreshing Arch keyring" sudo pacman -Sy --noconfirm archlinux-keyring
-
-if [[ "$CLEAR_PACKAGE_CACHE" == true ]]; then
-  run_and_check "Cleaning package cache" sudo pacman -Scc --noconfirm
-  # remove packages that pacman misses (hotfix)
-  run_and_check "Tidying package cache" sudo rm -rf /var/cache/pacman/pkg/download* 2>/dev/null || true
-else
-  echo
-  echo "==> Package cache cleaning is disabled in the configuration."
-fi
-
-OFFICIAL_UPDATES=$(count_updates pacman) # update counter
-update_pacman_packages
-
 # check for AUR helpers
 if command -v yay >/dev/null 2>&1 && command -v paru >/dev/null 2>&1; then
   AUR_HELPER=""
@@ -523,8 +515,34 @@ else
   echo "==> No AUR helper is installed; skipping AUR update."
 fi
 
+if [[ "$DRY_RUN" == true ]]; then
+  echo "[DRY RUN] pacman -Qu"
+else
+  OFFICIAL_UPDATES=$(count_updates pacman) # update counter
+fi
+
 if [[ -n "$AUR_HELPER" ]]; then
-  AUR_UPDATES=$(count_updates "$AUR_HELPER") # update counter
+  if [[ "$DRY_RUN" == true ]]; then
+    echo "[DRY RUN] $AUR_HELPER -Qu"
+  else
+    AUR_UPDATES=$(count_updates "$AUR_HELPER") # update counter
+  fi
+fi
+
+run_and_check "Refreshing Arch keyring" sudo pacman -Sy --noconfirm archlinux-keyring
+
+if [[ "$CLEAR_PACKAGE_CACHE" == true ]]; then
+  run_and_check "Cleaning package cache" sudo pacman -Scc --noconfirm
+  # remove packages that pacman misses (hotfix)
+  run_and_check "Tidying package cache" sudo rm -rf /var/cache/pacman/pkg/download* 2>/dev/null || true
+else
+  echo
+  echo "==> Package cache cleaning is disabled in the configuration."
+fi
+
+update_pacman_packages
+
+if [[ -n "$AUR_HELPER" ]]; then
   if [[ "$CLEAR_PACKAGE_CACHE" == true ]]; then
     run_and_check "Cleaning $AUR_HELPER cache" "$AUR_HELPER" -Scc --noconfirm
   fi
@@ -532,13 +550,21 @@ if [[ -n "$AUR_HELPER" ]]; then
 fi
 # map unused orphans (pacman)
 if [[ "$REMOVE_ORPHANS" == true ]]; then
-  mapfile -t pacman_orphans < <(pacman -Qdtq 2>/dev/null || true)
-  if ((${#pacman_orphans[@]})); then
-    # clean orphans
-    run_and_check "Removing orphaned pacman packages" sudo pacman -Rns --noconfirm "${pacman_orphans[@]}"
-  else
+  if [[ "$DRY_RUN" == true ]]; then
     echo
-    echo "==> No orphaned pacman packages found."
+    echo "==> Checking for orphaned pacman packages"
+    echo "[DRY RUN] pacman -Qdtq"
+    run_and_check "Removing orphaned pacman packages if any are found" \
+      sudo pacman -Rns --noconfirm "[packages returned by pacman -Qdtq]"
+  else
+    mapfile -t pacman_orphans < <(pacman -Qdtq 2>/dev/null || true)
+    if ((${#pacman_orphans[@]})); then
+      # clean orphans
+      run_and_check "Removing orphaned pacman packages" sudo pacman -Rns --noconfirm "${pacman_orphans[@]}"
+    else
+      echo
+      echo "==> No orphaned pacman packages found."
+    fi
   fi
 else
   echo
@@ -546,18 +572,30 @@ else
 fi
 # map unused orphans (AUR)
 if [[ "$REMOVE_ORPHANS" == true && -n "$AUR_HELPER" ]]; then
-  mapfile -t aur_orphans < <("$AUR_HELPER" -Qdtq 2>/dev/null || true)
-  if ((${#aur_orphans[@]})); then
-   # clean orphans
-    run_and_check "Removing orphaned $AUR_HELPER packages" "$AUR_HELPER" -Rns --noconfirm "${aur_orphans[@]}"
-  else
+  if [[ "$DRY_RUN" == true ]]; then
     echo
-    echo "==> No orphaned $AUR_HELPER packages found."
+    echo "==> Checking for orphaned $AUR_HELPER packages"
+    echo "[DRY RUN] $AUR_HELPER -Qdtq"
+    run_and_check "Removing orphaned $AUR_HELPER packages if any are found" \
+      "$AUR_HELPER" -Rns --noconfirm "[packages returned by $AUR_HELPER -Qdtq]"
+  else
+    mapfile -t aur_orphans < <("$AUR_HELPER" -Qdtq 2>/dev/null || true)
+    if ((${#aur_orphans[@]})); then
+      # clean orphans
+      run_and_check "Removing orphaned $AUR_HELPER packages" "$AUR_HELPER" -Rns --noconfirm "${aur_orphans[@]}"
+    else
+      echo
+      echo "==> No orphaned $AUR_HELPER packages found."
+    fi
   fi
 fi
 # flapak 
 if command -v flatpak >/dev/null 2>&1; then
-  FLATPAK_UPDATES=$(count_flatpak_updates) # update counter
+  if [[ "$DRY_RUN" == true ]]; then
+    echo "[DRY RUN] flatpak remote-ls --updates --app --columns=ref"
+  else
+    FLATPAK_UPDATES=$(count_flatpak_updates) # update counter
+  fi
   run_and_check "Updating Flatpak applications" flatpak update --noninteractive
 else
   echo
@@ -566,7 +604,10 @@ fi
 # rebuild configured Docker Compose projects
 rebuild_docker_containers
 # reflector
-if systemctl list-unit-files reflector.service >/dev/null 2>&1; then
+if [[ "$DRY_RUN" == true ]]; then
+  echo "[DRY RUN] systemctl list-unit-files reflector.service"
+  run_and_check "Starting reflector service if installed" sudo systemctl start reflector.service
+elif systemctl list-unit-files reflector.service >/dev/null 2>&1; then
   run_and_check "Starting reflector service" sudo systemctl start reflector.service
 else
   echo
@@ -584,10 +625,14 @@ if (( FAILED_STEPS > 0 )); then
 fi
 # print summary of updates
 echo
-echo "Packages selected for upgrade: $((OFFICIAL_UPDATES + AUR_UPDATES + FLATPAK_UPDATES))"
-echo "  Official repository packages: $OFFICIAL_UPDATES"
-echo "  AUR packages: $AUR_UPDATES"
-echo "  Flatpak applications: $FLATPAK_UPDATES"
+if [[ "$DRY_RUN" == true ]]; then
+  echo "Update counts were not queried during the dry run."
+else
+  echo "Packages selected for upgrade: $((OFFICIAL_UPDATES + AUR_UPDATES + FLATPAK_UPDATES))"
+  echo "  Official repository packages: $OFFICIAL_UPDATES"
+  echo "  AUR packages: $AUR_UPDATES"
+  echo "  Flatpak applications: $FLATPAK_UPDATES"
+fi
 if ((${#IGNORED_PACKAGES[@]})); then
   echo "Packages ignored by pacman due to dependency breaks: ${IGNORED_PACKAGES[*]}"
 else
