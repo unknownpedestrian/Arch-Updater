@@ -5,6 +5,7 @@
 LOGGING=true # enable or disable log file
 INHIBITOR=true # enable or disable screen locking/sleep inhibitor
 CLEAR_PACKAGE_CACHE=true # enable or disable clearing yay and pacman cache
+SKIP_AUR=false # skip AUR updates and cleanup with yay/paru
 SKIP_BROKEN_PACKAGES=true # choose weather or not to continue when a package breaks a dependency
 REMOVE_ORPHANS=true # enable or disable cleaning up of orphans
 INTERACTIVE=false # choose weather or not each step requires confirmation 

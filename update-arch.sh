@@ -7,6 +7,7 @@ DRY_RUN=false
 LOGGING=true
 INHIBITOR=true
 CLEAR_PACKAGE_CACHE=true
+SKIP_AUR=false
 SKIP_BROKEN_PACKAGES=true
 REMOVE_ORPHANS=true
 INTERACTIVE=false
@@ -130,7 +131,7 @@ if [[ -f "$CONFIG_FILE" ]]; then
       COMPOSE_FILE)
         [[ -n "$value" ]] && COMPOSE_FILES+=("$value")
         ;;
-      LOGGING|INHIBITOR|CLEAR_PACKAGE_CACHE|SKIP_BROKEN_PACKAGES|REMOVE_ORPHANS|INTERACTIVE|BIG_SCARY_WARNING)
+      LOGGING|INHIBITOR|CLEAR_PACKAGE_CACHE|SKIP_AUR|SKIP_BROKEN_PACKAGES|REMOVE_ORPHANS|INTERACTIVE|BIG_SCARY_WARNING)
         if [[ "$value" != "true" && "$value" != "false" ]]; then
           echo "Invalid value for $key in $CONFIG_FILE: expected true or false." >&2
           exit 1
@@ -139,6 +140,7 @@ if [[ -f "$CONFIG_FILE" ]]; then
           LOGGING) LOGGING="$value" ;;
           INHIBITOR) INHIBITOR="$value" ;;
           CLEAR_PACKAGE_CACHE) CLEAR_PACKAGE_CACHE="$value" ;;
+          SKIP_AUR) SKIP_AUR="$value" ;;
           SKIP_BROKEN_PACKAGES) SKIP_BROKEN_PACKAGES="$value" ;;
           REMOVE_ORPHANS) REMOVE_ORPHANS="$value" ;;
           INTERACTIVE) INTERACTIVE="$value" ;;
@@ -500,7 +502,11 @@ check_for_reboot() {
 }
 ## ----- main script execution ------ ##
 # check for AUR helpers
-if command -v yay >/dev/null 2>&1 && command -v paru >/dev/null 2>&1; then
+if [[ "$SKIP_AUR" == true ]]; then
+  AUR_HELPER=""
+  echo
+  echo "==> AUR updates and cleanup are disabled in the configuration."
+elif command -v yay >/dev/null 2>&1 && command -v paru >/dev/null 2>&1; then
   AUR_HELPER=""
   echo
   echo "==> Multiple AUR helpers are installed; skipping AUR update."

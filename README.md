@@ -70,6 +70,7 @@ the file is absent, the defaults below are used.
 LOGGING=true
 INHIBITOR=true
 CLEAR_PACKAGE_CACHE=true
+SKIP_AUR=false
 SKIP_BROKEN_PACKAGES=true
 REMOVE_ORPHANS=true
 INTERACTIVE=false
@@ -81,6 +82,8 @@ COMPOSE_FILE=~/my/compose.yaml
 - `INHIBITOR` prevents sleep and screen locking while the script runs, when
   `systemd-inhibit` is available.
 - `CLEAR_PACKAGE_CACHE` clears pacman and AUR-helper caches.
+- `SKIP_AUR` skips AUR package update checks, updates, cache cleaning, and
+  orphan removal when set to `true`.
 - `SKIP_BROKEN_PACKAGES` retries failed pacman/AUR updates while
   ignoring packages reported to break dependencies.
 - `REMOVE_ORPHANS` removes orphaned pacman and AUR-helper packages.
@@ -91,8 +94,8 @@ COMPOSE_FILE=~/my/compose.yaml
   warning is shown. Set it back to `true` to display the warning again.
 - Each `COMPOSE_FILE` adds a Docker Compose project to rebuild.
 
-All boolean settings except `INTERACTIVE` default to `true`, preserving the
-existing update behavior. Boolean values must be `true` or `false`.
+Boolean values must be `true` or `false`. `SKIP_AUR` defaults to `false` to
+preserve the existing update behavior.
 
 ### Docker Compose rebuilds
 
