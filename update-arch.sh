@@ -27,6 +27,7 @@ COMPOSE_FILES=()
 
 # set up cleanup for systemd-inhibit
 INHIBITOR_PID=""
+ACTIVE_OUTPUT_FILE=""
 cleanup_inhibitor() {
   if [[ "$DRY_RUN" == true ]]; then
     printf 'Dry run: system inhibitor was not started.\n'
@@ -61,8 +62,51 @@ confirm_task() {
     esac
   done
 }
-# handle interrupts
-trap 'echo; echo "Interrupted. Exiting cleanly..."; exit 1' INT TERM HUP
+handle_signal() {
+  local signal="$1" exit_status="$2"
+  local proc_stat proc_stat_contents pid ppid parent child index
+  local -a pending=("$BASHPID") descendants=() fields=()
+  local -A children_by_parent=()
+
+  trap '' INT TERM HUP
+  printf '\nReceived SIG%s; forwarding it to subprocesses...\n' "$signal"
+
+  # Signal descendants, not the process group, which may include the caller's shell.
+  for proc_stat in /proc/[0-9]*/stat; do
+    [[ -r "$proc_stat" ]] || continue
+    IFS= read -r proc_stat_contents < "$proc_stat" || continue
+    pid="${proc_stat#/proc/}"
+    pid="${pid%/stat}"
+    read -r -a fields <<< "${proc_stat_contents##*) }"
+    ppid="${fields[1]-}"
+    [[ -n "$ppid" ]] || continue
+    children_by_parent["$ppid"]+="$pid "
+  done
+
+  for ((index = 0; index < ${#pending[@]}; index++)); do
+    parent="${pending[index]}"
+    for child in ${children_by_parent[$parent]-}; do
+      descendants+=("$child")
+      pending+=("$child")
+    done
+  done
+
+  for pid in "${descendants[@]}"; do
+    kill -s "$signal" "$pid" 2>/dev/null || true
+  done
+
+  for pid in ${children_by_parent[$BASHPID]-}; do
+    [[ "$pid" == "$INHIBITOR_PID" ]] || wait "$pid" 2>/dev/null || true
+  done
+  if [[ -n "$ACTIVE_OUTPUT_FILE" ]]; then
+    rm -f -- "$ACTIVE_OUTPUT_FILE"
+  fi
+
+  exit "$exit_status"
+}
+trap 'handle_signal INT 130' INT
+trap 'handle_signal TERM 143' TERM
+trap 'handle_signal HUP 129' HUP
 # make cleanup happen on exit
 trap cleanup_inhibitor EXIT
 # find a terminal emulator to run in if not running in one
@@ -270,6 +314,36 @@ if [[ "$ONLY_DOCKER" == false ]]; then
   fi
 fi
 
+# Run commands asynchronously so Bash can handle signals while waiting.
+# Background jobs inherit ignored SIGINT from Bash; reset it before exec.
+run_interruptible() {
+  local command_pid status
+
+  env --default-signal=INT "$@" <&0 &
+  command_pid=$!
+  wait "$command_pid"
+  status=$?
+  return "$status"
+}
+
+run_logged_command() {
+  local output_file="$1" command_pid status
+  shift
+
+  ACTIVE_OUTPUT_FILE="$output_file"
+  env --default-signal=INT bash -c '
+    output_file=$1
+    shift
+    "$@" 2>&1 | tee "$output_file"
+    exit "${PIPESTATUS[0]}"
+  ' _ "$output_file" "$@" <&0 &
+  command_pid=$!
+  wait "$command_pid"
+  status=$?
+  ACTIVE_OUTPUT_FILE=""
+  return "$status"
+}
+
 # main loop
 run_and_check() {
   local label="$1"
@@ -289,7 +363,7 @@ run_and_check() {
     return 0
   fi
 
-  "$@"
+  run_interruptible "$@"
   local status=$?
 
   if [[ "$status" -ne 0 ]]; then
@@ -359,8 +433,8 @@ update_pacman_packages() {
     return 0
   }
 
-  sudo pacman -Syu --noconfirm 2>&1 | tee "$output_file"
-  status=${PIPESTATUS[0]}
+  run_logged_command "$output_file" sudo pacman -Syu --noconfirm
+  status=$?
 
   if [[ "$status" -ne 0 && "$SKIP_BROKEN_PACKAGES" == true ]]; then
     mapfile -t IGNORED_PACKAGES < <(
@@ -383,8 +457,8 @@ update_pacman_packages() {
       local IFS=,
       ignored_list="${IGNORED_PACKAGES[*]}"
 
-      sudo pacman -Syu --noconfirm --ignore "$ignored_list" 2>&1 | tee "$output_file"
-      status=${PIPESTATUS[0]}
+      run_logged_command "$output_file" sudo pacman -Syu --noconfirm --ignore "$ignored_list"
+      status=$?
     fi
   fi
 
@@ -420,8 +494,8 @@ update_aur_packages() {
     return 0
   }
 
-  "$AUR_HELPER" -Syu --noconfirm 2>&1 | tee "$output_file"
-  status=${PIPESTATUS[0]}
+  run_logged_command "$output_file" "$AUR_HELPER" -Syu --noconfirm
+  status=$?
 
   if [[ "$status" -ne 0 && "$SKIP_BROKEN_PACKAGES" == true ]]; then
     mapfile -t AUR_IGNORED_PACKAGES < <(
@@ -444,8 +518,8 @@ update_aur_packages() {
       local IFS=,
       ignored_list="${AUR_IGNORED_PACKAGES[*]}"
 
-      "$AUR_HELPER" -Syu --noconfirm --ignore "$ignored_list" 2>&1 | tee "$output_file"
-      status=${PIPESTATUS[0]}
+      run_logged_command "$output_file" "$AUR_HELPER" -Syu --noconfirm --ignore "$ignored_list"
+      status=$?
     fi
   fi
 
