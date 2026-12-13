@@ -128,6 +128,7 @@ This script is intended for Arch Linux systems and assumes:
 ## Notes
 
 - When `LOGGING=true`, the script creates `update-arch.log` next to itself.
+- The script stops if `/var/lib/pacman/db.lck` exists and does not remove it.
 - It prompts for a reboot by default when the update completes without failures.
 - After the warning is shown, `BIG_SCARY_WARNING` is set to `false` in
   `updater.conf` so no acknowledgement lockfile is needed.

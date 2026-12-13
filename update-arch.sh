@@ -17,6 +17,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 LOG_FILE="$SCRIPT_DIR/update-arch.log"
 CONFIG_FILE="$SCRIPT_DIR/updater.conf"
+PACMAN_LOCK_FILE="/var/lib/pacman/db.lck"
 FAILED_STEPS=0
 OFFICIAL_UPDATES=0
 AUR_UPDATES=0
@@ -27,6 +28,7 @@ COMPOSE_FILES=()
 
 # set up cleanup for systemd-inhibit
 INHIBITOR_PID=""
+ACTIVE_COMMAND_PID=""
 ACTIVE_OUTPUT_FILE=""
 cleanup_inhibitor() {
   if [[ "$DRY_RUN" == true ]]; then
@@ -62,6 +64,17 @@ confirm_task() {
     esac
   done
 }
+check_package_database_lock() {
+  if [[ -e "$PACMAN_LOCK_FILE" ]]; then
+    echo "Package database lock found at $PACMAN_LOCK_FILE." >&2
+    echo "Another package manager may be running; stopping without removing the lock." >&2
+    if [[ -n "$ACTIVE_OUTPUT_FILE" ]]; then
+      rm -f -- "$ACTIVE_OUTPUT_FILE"
+    fi
+    exit 1
+  fi
+}
+# handle interrupts
 handle_signal() {
   local signal="$1" exit_status="$2"
   local proc_stat proc_stat_contents pid ppid parent child index
@@ -95,9 +108,9 @@ handle_signal() {
     kill -s "$signal" "$pid" 2>/dev/null || true
   done
 
-  for pid in ${children_by_parent[$BASHPID]-}; do
-    [[ "$pid" == "$INHIBITOR_PID" ]] || wait "$pid" 2>/dev/null || true
-  done
+  if [[ -n "$ACTIVE_COMMAND_PID" ]]; then
+    wait "$ACTIVE_COMMAND_PID" 2>/dev/null || true
+  fi
   if [[ -n "$ACTIVE_OUTPUT_FILE" ]]; then
     rm -f -- "$ACTIVE_OUTPUT_FILE"
   fi
@@ -265,6 +278,7 @@ else
   echo "Logging is disabled."
 fi
 echo "Configuration file: $CONFIG_FILE"
+check_package_database_lock
 
 # try to prevent system sleep and screen locking
 if [[ "$INHIBITOR" == false ]]; then
@@ -302,6 +316,7 @@ if [[ "$ONLY_DOCKER" == false ]]; then
     echo "This warning will only be shown once."
     echo
     sleep 20
+    check_package_database_lock
     if ! acknowledge_warning; then
       exit 1
     fi
@@ -317,19 +332,23 @@ fi
 # Run commands asynchronously so Bash can handle signals while waiting.
 # Background jobs inherit ignored SIGINT from Bash; reset it before exec.
 run_interruptible() {
-  local command_pid status
+  local status
 
+  check_package_database_lock
   env --default-signal=INT "$@" <&0 &
-  command_pid=$!
-  wait "$command_pid"
+  ACTIVE_COMMAND_PID=$!
+  wait "$ACTIVE_COMMAND_PID"
   status=$?
+  ACTIVE_COMMAND_PID=""
+  check_package_database_lock
   return "$status"
 }
 
 run_logged_command() {
-  local output_file="$1" command_pid status
+  local output_file="$1" status
   shift
 
+  check_package_database_lock
   ACTIVE_OUTPUT_FILE="$output_file"
   env --default-signal=INT bash -c '
     output_file=$1
@@ -337,9 +356,11 @@ run_logged_command() {
     "$@" 2>&1 | tee "$output_file"
     exit "${PIPESTATUS[0]}"
   ' _ "$output_file" "$@" <&0 &
-  command_pid=$!
-  wait "$command_pid"
+  ACTIVE_COMMAND_PID=$!
+  wait "$ACTIVE_COMMAND_PID"
   status=$?
+  ACTIVE_COMMAND_PID=""
+  check_package_database_lock
   ACTIVE_OUTPUT_FILE=""
   return "$status"
 }
@@ -349,6 +370,7 @@ run_and_check() {
   local label="$1"
   shift
 
+  check_package_database_lock
   echo
   echo "==> $label"
 
@@ -567,6 +589,7 @@ check_for_reboot() {
     case "$answer" in
       [Yy]|[Yy][Ee][Ss])
         echo "Rebooting now..."
+        check_package_database_lock
         sudo reboot
         ;;
       *)
@@ -616,14 +639,18 @@ fi
 if [[ "$DRY_RUN" == true ]]; then
   echo "[DRY RUN] pacman -Qu"
 else
+  check_package_database_lock
   OFFICIAL_UPDATES=$(count_updates pacman) # update counter
+  check_package_database_lock
 fi
 
 if [[ -n "$AUR_HELPER" ]]; then
   if [[ "$DRY_RUN" == true ]]; then
     echo "[DRY RUN] $AUR_HELPER -Qu"
   else
+    check_package_database_lock
     AUR_UPDATES=$(count_updates "$AUR_HELPER") # update counter
+    check_package_database_lock
   fi
 fi
 
@@ -655,6 +682,7 @@ if [[ "$REMOVE_ORPHANS" == true ]]; then
     run_and_check "Removing orphaned pacman packages if any are found" \
       sudo pacman -Rns --noconfirm "[packages returned by pacman -Qdtq]"
   else
+    check_package_database_lock
     mapfile -t pacman_orphans < <(pacman -Qdtq 2>/dev/null || true)
     if ((${#pacman_orphans[@]})); then
       # clean orphans
@@ -677,6 +705,7 @@ if [[ "$REMOVE_ORPHANS" == true && -n "$AUR_HELPER" ]]; then
     run_and_check "Removing orphaned $AUR_HELPER packages if any are found" \
       "$AUR_HELPER" -Rns --noconfirm "[packages returned by $AUR_HELPER -Qdtq]"
   else
+    check_package_database_lock
     mapfile -t aur_orphans < <("$AUR_HELPER" -Qdtq 2>/dev/null || true)
     if ((${#aur_orphans[@]})); then
       # clean orphans
