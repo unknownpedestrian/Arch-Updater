@@ -30,7 +30,10 @@ COMPOSE_FILES=()
 INHIBITOR_PID=""
 ACTIVE_COMMAND_PID=""
 ACTIVE_OUTPUT_FILE=""
+LOG_TEE_PID=""
 cleanup_inhibitor() {
+  local exit_status=$?
+
   if [[ "$DRY_RUN" == true ]]; then
     printf 'Dry run: system inhibitor was not started.\n'
   elif [[ -n "$INHIBITOR_PID" ]] && kill -0 "$INHIBITOR_PID" 2>/dev/null; then
@@ -41,6 +44,13 @@ cleanup_inhibitor() {
   else
     printf 'Inhibitor not running or already terminated.\n'
   fi
+
+  if [[ -n "$LOG_TEE_PID" ]]; then
+    exec 1>&- 2>&-
+    wait "$LOG_TEE_PID" 2>/dev/null || true
+  fi
+
+  exit "$exit_status"
 }
 # Ask before a task only when interactive mode is enabled.
 confirm_task() {
@@ -273,6 +283,7 @@ if [[ "$LOGGING" == true ]]; then
   mkdir -p "$(dirname "$LOG_FILE")"
   printf 'Update log started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$LOG_FILE"
   exec > >(tee -a "$LOG_FILE") 2>&1
+  LOG_TEE_PID=$!
   echo "Log file: $LOG_FILE"
 else
   echo "Logging is disabled."
