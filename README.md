@@ -50,6 +50,7 @@ Available options:
 ```bash
 ./update-arch.sh --dry-run
 ./update-arch.sh --no-reboot
+./update-arch.sh --only-docker
 ./update-arch.sh --help
 ```
 
@@ -57,6 +58,8 @@ Available options:
 
 - `--dry-run` prints the commands that would run without changing the system
 - `--no-reboot` skips the reboot prompt after the update completes
+- `--only-docker` skips system updates and rebuilds only configured Docker
+  Compose projects
 - `--help` shows the usage message
 
 ### Configuration

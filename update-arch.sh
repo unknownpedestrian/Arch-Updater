@@ -4,6 +4,7 @@ set -uo pipefail
 # default variables
 REBOOT_AFTER=true
 DRY_RUN=false
+ONLY_DOCKER=false
 LOGGING=true
 INHIBITOR=true
 CLEAR_PACKAGE_CACHE=true
@@ -93,19 +94,30 @@ if [[ ! -t 0 || ! -t 1 ]]; then
   exit 1
 fi
 # command line arguments
-case "${1:-}" in
-  --no-reboot)
-    REBOOT_AFTER=false
-    ;;
-  --dry-run)
-    DRY_RUN=true
-    REBOOT_AFTER=false
-    ;;
-  --help)
-    echo "Usage: $0 [--no-reboot|--dry-run]"
-    exit 0
-    ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    --no-reboot)
+      REBOOT_AFTER=false
+      ;;
+    --dry-run)
+      DRY_RUN=true
+      REBOOT_AFTER=false
+      ;;
+    --only-docker)
+      ONLY_DOCKER=true
+      REBOOT_AFTER=false
+      ;;
+    --help)
+      echo "Usage: $0 [--no-reboot] [--dry-run] [--only-docker]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: $0 [--no-reboot] [--dry-run] [--only-docker]" >&2
+      exit 1
+      ;;
+  esac
+done
 
 # Read only recognized settings rather than sourcing an executable shell file.
 if [[ -f "$CONFIG_FILE" ]]; then
@@ -227,32 +239,35 @@ elif command -v systemd-inhibit >/dev/null 2>&1; then
 else
   echo "systemd-inhibit is unavailable; screen locking and sleep may occur." >&2
 fi
-## BIG SCARY WARNING
-if [[ "$DRY_RUN" == false && "$BIG_SCARY_WARNING" == true ]]; then
-  echo
-  echo "By running this script, you are granting it permission to execute" 
-  echo "commands with elevated privileges (sudo) as needed for system updates"
-  echo 
-  echo "The script will prompt for your password."
-  echo
-  echo "If you do not wish to grant this permission, please exit the script now (Ctrl+C)."
-  echo
-  echo "By proceeding, you acknowledge that you understand the implications of" 
-  echo "granting elevated privileges and accept responsibility for any" 
-  echo "changes made to your system."
-  echo
-  echo "This warning will only be shown once."
-  echo
-  sleep 20
-  if ! acknowledge_warning; then
-    exit 1
-  fi
-fi
 
-if [[ "$DRY_RUN" == false ]]; then
-  # Cache the sudo credential once so all privileged commands can run without
-  # prompting again for a password during the same session.
-  sudo -v
+if [[ "$ONLY_DOCKER" == false ]]; then
+  ## BIG SCARY WARNING
+  if [[ "$DRY_RUN" == false && "$BIG_SCARY_WARNING" == true ]]; then
+    echo
+    echo "By running this script, you are granting it permission to execute"
+    echo "commands with elevated privileges (sudo) as needed for system updates"
+    echo
+    echo "The script will prompt for your password."
+    echo
+    echo "If you do not wish to grant this permission, please exit the script now (Ctrl+C)."
+    echo
+    echo "By proceeding, you acknowledge that you understand the implications of"
+    echo "granting elevated privileges and accept responsibility for any"
+    echo "changes made to your system."
+    echo
+    echo "This warning will only be shown once."
+    echo
+    sleep 20
+    if ! acknowledge_warning; then
+      exit 1
+    fi
+  fi
+
+  if [[ "$DRY_RUN" == false ]]; then
+    # Cache the sudo credential once so all privileged commands can run without
+    # prompting again for a password during the same session.
+    sudo -v
+  fi
 fi
 
 # main loop
@@ -501,6 +516,9 @@ check_for_reboot() {
   fi
 }
 ## ----- main script execution ------ ##
+if [[ "$ONLY_DOCKER" == true ]]; then
+  rebuild_docker_containers
+else
 # check for AUR helpers
 if [[ "$SKIP_AUR" == true ]]; then
   AUR_HELPER=""
@@ -619,6 +637,7 @@ else
   echo
   echo "==> reflector.service not found; skipping service start."
 fi
+fi
 ## ----- main script execution end ------ ##
 
 if (( FAILED_STEPS > 0 )); then
@@ -631,7 +650,9 @@ if (( FAILED_STEPS > 0 )); then
 fi
 # print summary of updates
 echo
-if [[ "$DRY_RUN" == true ]]; then
+if [[ "$ONLY_DOCKER" == true ]]; then
+  echo "Docker-only run complete."
+elif [[ "$DRY_RUN" == true ]]; then
   echo "Update counts were not queried during the dry run."
 else
   echo "Packages selected for upgrade: $((OFFICIAL_UPDATES + AUR_UPDATES + FLATPAK_UPDATES))"
@@ -639,15 +660,19 @@ else
   echo "  AUR packages: $AUR_UPDATES"
   echo "  Flatpak applications: $FLATPAK_UPDATES"
 fi
-if ((${#IGNORED_PACKAGES[@]})); then
-  echo "Packages ignored by pacman due to dependency breaks: ${IGNORED_PACKAGES[*]}"
-else
-  echo "Packages ignored by pacman due to dependency breaks: none"
-fi
-if ((${#AUR_IGNORED_PACKAGES[@]})); then
-  echo "Packages ignored by $AUR_HELPER due to dependency breaks: ${AUR_IGNORED_PACKAGES[*]}"
-else
-  echo "Packages ignored by AUR helper due to dependency breaks: none"
+if [[ "$ONLY_DOCKER" == false ]]; then
+  if ((${#IGNORED_PACKAGES[@]})); then
+    echo "Packages ignored by pacman due to dependency breaks: ${IGNORED_PACKAGES[*]}"
+  else
+    echo "Packages ignored by pacman due to dependency breaks: none"
+  fi
+  if ((${#AUR_IGNORED_PACKAGES[@]})); then
+    echo "Packages ignored by $AUR_HELPER due to dependency breaks: ${AUR_IGNORED_PACKAGES[*]}"
+  else
+    echo "Packages ignored by AUR helper due to dependency breaks: none"
+  fi
 fi
 # finish up
-check_for_reboot
+if [[ "$ONLY_DOCKER" == false ]]; then
+  check_for_reboot
+fi
